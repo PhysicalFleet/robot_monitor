@@ -169,3 +169,5 @@ Issues and pull requests are welcome. Run the tests with `colcon test --packages
 Apache-2.0. Developed and maintained by [PhysicalFleet](https://physicalfleet.io/).
 
 PhysicalFleet builds infrastructure to deploy, monitor and update fleets of robots in production. Robot Monitor is our free, standalone tool for development: no account, nothing leaves your robot.
+
+When you need more than one robot on your desk, [PhysicalFleet](https://physicalfleet.io/) is the complete platform for intelligent robots from development to production: teleoperation, fleet management, ROS and model monitoring, OTA updates and remote debugging. It has a free plan for prototyping on up to 3 devices.
