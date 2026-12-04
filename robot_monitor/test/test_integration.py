@@ -29,14 +29,22 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 PUB = r"""
 import rclpy, sys
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Imu
+from sensor_msgs.msg import CompressedImage, Image, Imu
 rclpy.init(args=sys.argv)
 n = rclpy.create_node('itest_default_name')
 p = n.create_publisher(Imu, '/itest/imu', qos_profile_sensor_data)
+cam = n.create_publisher(Image, '/itest/camera/image_raw', qos_profile_sensor_data)
+jpg = n.create_publisher(CompressedImage, '/itest/camera/image_raw/compressed',
+                         qos_profile_sensor_data)
 m = Imu()
+img = Image(height=8, width=8, encoding='mono8', step=8, data=bytes(64))
 def tick():
     m.header.stamp = n.get_clock().now().to_msg()
     p.publish(m)
+    img.header.stamp = m.header.stamp
+    cam.publish(img)
+    if jpg.get_subscription_count():    # like image_transport: encode only for subscribers
+        jpg.publish(CompressedImage(header=img.header, format='jpeg', data=bytes(16)))
 n.create_timer(0.05, tick)
 rclpy.spin(n)
 """
@@ -167,3 +175,38 @@ def test_baseline_roundtrip_and_csrf(system):
     assert os.path.exists(mon.p_baseline)
     _get(port, '/api/baseline', 'DELETE')
     assert not os.path.exists(mon.p_baseline)
+
+
+def test_never_wakes_image_transports(system):
+    """Image and transport topics are measured only while something else subscribes."""
+    mon = system[0]
+    topics = {x['name']: x for x in mon.snapshot['topics']}
+    for name in ('/itest/camera/image_raw', '/itest/camera/image_raw/compressed'):
+        assert topics[name]['monitor'] == 'unconsumed', topics[name]
+        assert topics[name]['stats'] is None
+        assert mon.count_subscribers(name) == 0
+    # a consumer appears: the raw image is measured, sampled; the compressed one stays asleep
+    from sensor_msgs.msg import Image
+    from rclpy.qos import qos_profile_sensor_data
+    node = rclpy.create_node('itest_viewer')
+    node.create_subscription(Image, '/itest/camera/image_raw', lambda m: None,
+                             qos_profile_sensor_data)
+    from rclpy.executors import SingleThreadedExecutor
+    ex = SingleThreadedExecutor()
+    ex.add_node(node)
+    import threading
+    threading.Thread(target=ex.spin, daemon=True).start()
+    deadline = time.time() + 30
+    t = {}
+    while time.time() < deadline:
+        t = {x['name']: x for x in mon.snapshot['topics']}
+        st = t['/itest/camera/image_raw'].get('stats')
+        if st and st['hz'] > 5:
+            break
+        time.sleep(0.5)
+    assert t['/itest/camera/image_raw']['monitor'] == 'sampled', t['/itest/camera/image_raw']
+    assert t['/itest/camera/image_raw']['stats']['hz'] > 5
+    assert t['/itest/camera/image_raw/compressed']['monitor'] == 'unconsumed'
+    assert mon.count_subscribers('/itest/camera/image_raw/compressed') == 0
+    ex.shutdown()
+    node.destroy_node()

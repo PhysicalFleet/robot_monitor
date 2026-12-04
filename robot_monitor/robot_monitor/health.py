@@ -33,6 +33,12 @@ SYSTEM_TOPICS = {'/rosout', '/parameter_events', '/clock', '/tf', '/tf_static',
                  '/initialpose', '/goal_pose', '/clicked_point', '/joy', '/cmd_vel'}
 
 
+def is_monitor_node(name):
+    """Robot Monitor itself (another instance, or a `ros2 monitor check` run)."""
+    base = name.rsplit('/', 1)[-1]
+    return base == 'robot_monitor' or base.startswith(('robot_monitor_', '_robot_monitor'))
+
+
 def is_hidden_node(full):
     if '_NODE_NAME_UNKNOWN_' in full or '_NODE_NAMESPACE_UNKNOWN_' in full:
         return True   # DDS endpoints that ROS can't attribute to a node

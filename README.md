@@ -125,7 +125,7 @@ Node(package='robot_monitor', executable='robot_monitor', name='robot_monitor')
   - DDS discovery announcements (SPDP), which list the UDP ports each participant listens on, matched against the sockets each process owns. This works for any DDS vendor, including Cyclone DDS, and gives the IP address of nodes on other machines. The listener only reads multicast copies and never sends anything;
   - `__node:=` remaps on command lines, composition containers (`_container/list_nodes`), ROS log files, executable names, and nodes that share a DDS participant (this is how it handles Zenoh).
 - **Topic statistics without deserializing.** Robot Monitor subscribes with raw (serialized) messages: rate, bandwidth and size come from arrival times and byte counts, and latency comes from the header stamp read directly from the CDR bytes. That is a few microseconds of work per message, even for images and point clouds.
-- **It protects your robot.** Large or fast topics are sampled (a few seconds in every ten) instead of received continuously, and so is everything above a total message budget (`max_total_rate_hz`). When nobody has the dashboard open it refreshes every 3 s instead of every second. It shows its own CPU and memory in the footer. On a Raspberry Pi 4 with 11 nodes and about 30 topics it uses about 10% of one core (an 8-hour run averaged 9.2%), with memory steady at under 90 MB.
+- **It protects your robot.** Subscriptions are best-effort and raw (messages are never deserialized). Images and point clouds are only sampled (a few seconds in every ten), and only while another node already subscribes to them: compressed, theora or draco transports encode only for subscribers, so Robot Monitor never wakes them. Other large or fast topics are sampled too, and so is everything above a total message budget (`max_total_rate_hz`). When nobody has the dashboard open it refreshes every 3 s instead of every second. It shows its own CPU and memory in the footer. On a Raspberry Pi 4 with 11 nodes and about 30 topics it uses about 10% of one core (an 8-hour run averaged 9.2%), with memory steady at under 90 MB.
 - **Read-only.** It never calls a service that changes anything, never sets parameters and never publishes anything except its findings on `/diagnostics`. Parameters and the latest message are read only when you ask for them in the dashboard.
 
 ## Integrations
@@ -144,6 +144,7 @@ Node(package='robot_monitor', executable='robot_monitor', name='robot_monitor')
 | `monitor_topics` | `true` | Subscribe to topics to measure them |
 | `exclude_topics` | `[""]` | Regexes of topics never subscribed to |
 | `sample_heavy` | `true` | Sample large or fast topics |
+| `only_consumed_topics` | `false` | Measure any topic only while another node subscribes to it (images, point clouds and transports always work this way) |
 | `heavy_bandwidth_mb` / `max_rate_hz` | `8.0` / `1500` | Per-topic thresholds for sampling |
 | `max_total_rate_hz` | `1000` | Total received messages per second before the busiest topics are sampled |
 | `publish_diagnostics` | `true` | Publish findings on `/diagnostics` |

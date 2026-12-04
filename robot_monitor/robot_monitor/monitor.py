@@ -36,7 +36,7 @@ from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile,
 
 from . import __version__
 from . import qos as qosmod
-from .health import HealthEngine, is_hidden_node, is_hidden_topic
+from .health import HealthEngine, is_hidden_node, is_hidden_topic, is_monitor_node
 from .procs import HostMonitor, ProcessTable, rss_slope_mb_per_min
 from .resolver import logger_name, Resolver
 from .tf import TfTracker
@@ -56,6 +56,14 @@ except ImportError:  # pragma: no cover
 HEAVY_TYPES = {'sensor_msgs/msg/Image', 'sensor_msgs/msg/PointCloud2',
                'sensor_msgs/msg/PointCloud', 'stereo_msgs/msg/DisparityImage',
                'octomap_msgs/msg/Octomap', 'grid_map_msgs/msg/GridMap'}
+# Topics whose publisher may only do work while someone subscribes: image_transport and
+# point_cloud_transport encode compressed/theora/draco... streams only for subscribers.
+# Robot Monitor never wakes them: it measures these only when something else subscribes.
+TRANSPORT_TYPES = {'sensor_msgs/msg/CompressedImage', 'theora_image_transport/msg/Packet',
+                   'ffmpeg_image_transport_msgs/msg/FFMPEGPacket',
+                   'point_cloud_interfaces/msg/CompressedPointCloud2'}
+TRANSPORT_SUFFIX = re.compile(r'/(compressed|compressedDepth|theora|zstd|ffmpeg|h264|h265|'
+                              r'foxglove|draco|zlib|cloudini|avif|jxl)$')
 # Topics we read through dedicated subscriptions (content, not just stats).
 FEED_TOPICS = {'/rosout', '/diagnostics', '/tf', '/tf_static'}
 NOT_MONITORED = {'/parameter_events'}
@@ -86,14 +94,15 @@ class _Watched:
     """A topic we subscribe to for statistics."""
 
     __slots__ = ('name', 'type', 'cls', 'stats', 'sub', 'mode', 'reader', 'frozen',
-                 'window_end', 'next_on', 'reason', 'heavy', 'on_s', 'last')
+                 'window_end', 'next_on', 'reason', 'heavy', 'on_s', 'last', 'lazy',
+                 'resume')
 
     def __init__(self, name, type_name):
         self.name, self.type = name, type_name
         self.cls = None
         self.stats = TopicStats()
         self.sub = None
-        self.mode = 'continuous'   # continuous | sampled | unavailable | excluded
+        self.mode = 'continuous'   # continuous | sampled | unavailable | excluded | unconsumed
         self.reader = None
         self.frozen = None
         self.window_end = 0.0
@@ -102,6 +111,8 @@ class _Watched:
         self.heavy = False
         self.on_s = 2.0
         self.last = [None]         # the latest raw message (kept for "latest message")
+        self.lazy = False          # measured only while another node subscribes
+        self.resume = None         # mode to return to when a consumer appears
 
 
 class Monitor(Node):
@@ -114,6 +125,7 @@ class Monitor(Node):
         self.p_exclude = [re.compile(x) for x in p('exclude_topics', ['']).value if x]
         self.p_monitor_topics = p('monitor_topics', True).value
         self.p_sample_heavy = p('sample_heavy', True).value
+        self.p_only_consumed = p('only_consumed_topics', False).value
         self.p_heavy_mbps = p('heavy_bandwidth_mb', 8.0).value
         self.p_max_hz = p('max_rate_hz', 1500.0).value
         self.p_on_s = p('sample_on_s', 2.0).value
@@ -422,6 +434,28 @@ class Monitor(Node):
                 self._prepare(w, t)
             if w.mode in ('unavailable', 'excluded'):
                 continue
+            if w.lazy or self.p_only_consumed:
+                consumers = [sb for sb in t['subs'] if not sb['self'] and
+                             not is_monitor_node(sb['node'])]
+                if not consumers and w.mode != 'unconsumed':
+                    self._unsubscribe(w)
+                    w.resume, w.mode = w.mode, 'unconsumed'
+                    w.reason = ('not measured while nothing else subscribes: subscribing could '
+                                'make its publisher do extra work (image or point cloud '
+                                'transports)' if w.lazy else
+                                'not measured while nothing else subscribes '
+                                '(only_consumed_topics)')
+                    continue
+                if consumers and w.mode == 'unconsumed':
+                    w.mode, w.resume, w.reason = w.resume or 'continuous', None, ''
+                    w.stats = TopicStats()
+                    w.frozen = None
+                    w.next_on = 0.0
+                    if w.mode == 'sampled' and w.heavy:
+                        w.reason = 'image or point cloud: sampled %.0fs in every %.0fs' % (
+                            w.on_s, w.on_s + self.p_off_s)
+                if w.mode == 'unconsumed':
+                    continue
             if not others and w.sub is not None:
                 self._unsubscribe(w)
             elif others and w.sub is None and w.mode == 'continuous':
@@ -448,8 +482,14 @@ class Monitor(Node):
                 w.type, type(e).__name__)
             return
         w.reader = stamp_reader(w.cls)
-        w.heavy = w.type in HEAVY_TYPES  # checked for cost after 10 messages, not 50
+        w.heavy = w.type in HEAVY_TYPES
+        w.lazy = w.heavy or w.type in TRANSPORT_TYPES or bool(TRANSPORT_SUFFIX.search(w.name))
         w.on_s = self.p_on_s
+        if w.heavy and self.p_sample_heavy:
+            # images and point clouds are expensive to receive: never take the full stream
+            w.mode = 'sampled'
+            w.reason = 'image or point cloud: sampled %.0fs in every %.0fs' % (
+                w.on_s, w.on_s + self.p_off_s)
 
     def _subscribe(self, w):
         # Hot path: runs for every message, so keep it to a few local lookups.
@@ -791,7 +831,7 @@ class Monitor(Node):
                 t['stats'] = None
                 continue
             t['monitor'], t['monitor_reason'] = w.mode, w.reason
-            if w.mode in ('unavailable', 'excluded'):
+            if w.mode in ('unavailable', 'excluded', 'unconsumed'):
                 t['stats'] = None
                 continue
             if w.mode == 'sampled':

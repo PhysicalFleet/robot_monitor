@@ -383,6 +383,7 @@ function topicState(t) {
   if (t.latched) return ['ok', 'latched'];
   if (t.monitor === 'unavailable') return ['idle', 'type not installed'];
   if (t.monitor === 'excluded') return ['idle', 'excluded'];
+  if (t.monitor === 'unconsumed') return ['idle', 'not measured'];
   if (t.stats && t.stats.hz > 0) return ['ok', 'ok'];
   return ['idle', 'no data'];
 }

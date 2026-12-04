@@ -2,6 +2,16 @@
 Changelog for package robot_monitor
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.2.2 (2026-12-04)
+------------------
+* Never wakes image or point cloud transports: compressed, theora, draco and other
+  transport topics, and Image / PointCloud2 topics, are measured only while another node
+  subscribes to them, so publishers that work only for subscribers stay idle. The dashboard
+  shows these topics as "not measured".
+* Images and point clouds are sampled from the first message instead of received in full
+  until they prove expensive.
+* New parameter ``only_consumed_topics``: apply the same rule to every topic.
+
 0.2.1 (2026-11-23)
 ------------------
 * ``run.py`` at the repository root: run the dashboard, the demo, ``check`` and ``top``
